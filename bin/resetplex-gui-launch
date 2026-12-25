@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+#
+# resetplex-gui-launch
+# What the Desktop icon actually runs.
+#
+#   resetplex-gui-launch open    make sure the server is up, then open the UI
+#   resetplex-gui-launch reset   fire a reset headlessly, notify when it ends
+#
+# Settings come from ~/.config/resetplex-gui/env, the same file the systemd
+# user unit reads, so the port lives in exactly one place.
+#
+set -u
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/resetplex-gui/env"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+PORT="${PORT:-8099}"
+URL="http://127.0.0.1:${PORT}/"
+UNIT="resetplex-gui.service"
+ICON="resetplex-gui"
+
+notify() {
+    # $1 = urgency, $2 = title, rest = body
+    local urgency title
+    urgency="$1"; title="$2"; shift 2
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "Reset Plex" -i "$ICON" -u "$urgency" "$title" "$*"
+    else
+        printf '%s: %s\n' "$title" "$*" >&2
+    fi
+}
+
+# Dependency-free port probe: no curl needed.
+port_open() {
+    (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null
+}
+
+ensure_server() {
+    port_open && return 0
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user start "$UNIT" >/dev/null 2>&1
+    fi
+
+    # Give it a few seconds to bind.
+    local i
+    for i in $(seq 1 40); do
+        port_open && return 0
+        sleep 0.25
+    done
+
+    notify critical "Reset Plex" "resetplex-gui is not listening on port ${PORT}."
+    return 1
+}
+
+cmd_open() {
+    ensure_server || exit 1
+    if command -v xdg-open >/dev/null 2>&1; then
+        exec xdg-open "$URL"
+    elif command -v gio >/dev/null 2>&1; then
+        exec gio open "$URL"
+    else
+        notify critical "Reset Plex" "No xdg-open; browse to $URL"
+        exit 1
+    fi
+}
+
+cmd_reset() {
+    ensure_server || exit 1
+    if ! command -v curl >/dev/null 2>&1; then
+        notify normal "Reset Plex" "curl not found, opening the page instead."
+        cmd_open
+        return
+    fi
+
+    notify low "Reset Plex" "Resetting Plex on mini..."
+
+    # The SSE stream starts the run (or attaches to one already going) and
+    # ends with: event: done / data: {"code":N}
+    local out code
+    out="$(curl -sS -N --max-time 300 "${URL}api/actions/resetplex" 2>&1)"
+    code="$(printf '%s\n' "$out" | sed -n 's/.*"code":[[:space:]]*\(-\?[0-9]\+\).*/\1/p' | tail -n 1)"
+
+    if [ "${code:-x}" = "0" ]; then
+        notify normal "Reset Plex" "Plex is back up on mini."
+    else
+        notify critical "Reset Plex" "Reset failed (code ${code:-?}). Open the page for the log."
+    fi
+}
+
+case "${1:-open}" in
+    open)  cmd_open ;;
+    reset) cmd_reset ;;
+    *)
+        printf 'usage: %s [open|reset]\n' "${0##*/}" >&2
+        exit 2
+        ;;
+esac
