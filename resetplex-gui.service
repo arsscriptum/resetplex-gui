@@ -1,0 +1,25 @@
+# systemd *user* unit, so ssh runs as gp and uses gp's existing keys and
+# ~/.ssh/config (no new key, no authorized_keys change).
+#
+#   cp resetplex-gui.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now resetplex-gui
+#   loginctl enable-linger gp        # keep it up without an active login
+#
+[Unit]
+Description=resetplex-gui (one-click Plex reset for mini)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dev/resetplex-gui
+ExecStart=/usr/bin/env node %h/dev/resetplex-gui/server.js
+Environment=PORT=8099
+Environment=HOST=0.0.0.0
+Environment=RESETPLEX_SSH_HOST=mini
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

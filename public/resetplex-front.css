@@ -1,0 +1,85 @@
+:root {
+    --bg: #14161a;
+    --card: #1c1f26;
+    --line: #2b303b;
+    --fg: #e6e8ec;
+    --muted: #949aa6;
+    --ok: #2ecc71;
+    --err: #e74c3c;
+    --busy: #e2b33c;
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.card {
+    width: min(760px, 100%);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 20px;
+}
+
+.card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.host { color: var(--muted); font-weight: 400; }
+
+.status { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.status.ok  { color: var(--ok); }
+.status.err { color: var(--err); }
+.status.busy { color: var(--busy); }
+
+/* The icon */
+.action {
+    flex: none;
+    width: 52px;
+    height: 52px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: #232833;
+    color: var(--fg);
+    font-size: 26px;
+    line-height: 1;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background .15s, color .15s, border-color .15s;
+}
+.action:hover:not(:disabled) { background: #2b3240; }
+.action:focus-visible { outline: 2px solid #5b8cff; outline-offset: 2px; }
+.action:disabled { cursor: progress; }
+.action.spin { animation: spin 1s linear infinite; color: var(--busy); border-color: var(--busy); }
+.action.ok   { color: var(--ok);  border-color: var(--ok); }
+.action.err  { color: var(--err); border-color: var(--err); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+#resetplex-log {
+    margin: 16px 0 0;
+    padding: 12px;
+    max-height: 48vh;
+    overflow: auto;
+    background: #101217;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font: 12.5px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #cfd4dd;
+}

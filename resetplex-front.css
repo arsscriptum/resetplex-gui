@@ -1,4 +1,0 @@
-.action.spin { animation: spin 1s linear infinite; }
-.action.ok   { color: #2ecc71; }
-.action.err  { color: #e74c3c; }
-@keyframes spin { to { transform: rotate(360deg); } }
