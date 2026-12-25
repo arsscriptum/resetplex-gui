@@ -2,31 +2,45 @@
 'use strict';
 //
 // resetplex-gui
-// Tiny zero-dependency HTTP server that exposes the remote `resetplex.sh`
-// as a one-click action, streaming its output back over SSE.
+// Tiny zero-dependency HTTP server that exposes `resetplex.sh` as a one-click
+// action, streaming its output back over SSE.
 //
-//   GET /                             -> the UI
+//   GET /                             -> the standalone UI
 //   GET /api/actions/resetplex        -> SSE stream (starts a run, or attaches
 //                                       to the one already in flight)
 //   GET /api/actions/resetplex/state  -> JSON snapshot of current/last run
 //
-// Readiness and the stop/start sequence live entirely on `mini` in
-// ~/.local/bin/resetplex.sh; this server only drives ssh and relays output.
+// This runs ON mini, next to Plex, and executes ~/.local/bin/resetplex.sh
+// LOCALLY — no ssh hop. The dashboard (apache, port 81) reverse-proxies
+// /api/actions/ here, so the page and the API share an origin.
+//
+// Readiness and the stop/start sequence live entirely in resetplex.sh; this
+// server only drives the script and relays its output.
 //
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT || 8099);
-const HOST = process.env.HOST || '0.0.0.0';
-const SSH_HOST = process.env.RESETPLEX_SSH_HOST || 'mini';
-// Run through a LOGIN shell: docker lives in /snap/bin on mini, which is only
-// on PATH for a login shell. A bare `ssh mini '~/.local/bin/resetplex.sh'`
-// finds no docker, so plexstatus.sh never reports RUNNING and the reset sits
-// out its full 120s timeout before failing.
-const REMOTE_CMD = process.env.RESETPLEX_REMOTE_CMD || 'bash -lc "~/.local/bin/resetplex.sh"';
+// Default to loopback: apache fronts this on :81. Set HOST=0.0.0.0 to also
+// reach it directly on :8099 from the LAN.
+const HOST = process.env.HOST || '127.0.0.1';
+const HOME = process.env.HOME || os.homedir();
+const SCRIPT = process.env.RESETPLEX_SCRIPT || path.join(HOME, '.local/bin/resetplex.sh');
+// Run through a LOGIN shell: docker is /snap/bin/docker, and /snap/bin only
+// lands on PATH via /etc/profile.d/apps-bin-path.sh, which a login shell
+// sources. Under systemd (or a bare non-interactive shell) PATH has no
+// /snap/bin, so plexstatus.sh never finds docker, never reports RUNNING, and
+// resetplex.sh sits out its full 120s poll timeout before failing.
+const CMD = process.env.RESETPLEX_CMD || `"${SCRIPT}"`;
+// Empty = no CORS header. Set to an origin (or *) only if the page is served
+// from somewhere this server does not share an origin with; note that a
+// cross-site GET fires the reset either way, CORS only governs reading the
+// reply.
+const CORS_ORIGIN = process.env.RESETPLEX_CORS_ORIGIN || '';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_LINES = 2000;          // ring buffer, so a long run cannot grow unbounded
 const HEARTBEAT_MS = 15000;      // keeps idle proxies from dropping the stream
@@ -69,20 +83,18 @@ function startRun() {
     };
     run = r;
 
-    // No forced command on mini: the existing authorized_keys entry gives a
-    // normal shell, so the command to run is passed here. -T because the
-    // script only colorizes when stdout is a TTY, and plain text is what the
-    // <pre> wants.
-    const child = spawn('ssh', [
-        '-T',
-        '-o', 'BatchMode=yes',
-        '-o', 'ConnectTimeout=5',
-        SSH_HOST,
-        REMOTE_CMD,
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Local execution: the script lives on this host. `bash -lc` for the PATH
+    // reason above; stdin closed so nothing can block waiting on it.
+    // detached: its own process group, so a Ctrl-C in the terminal that
+    // started this server does not take the half-finished reset with it.
+    const child = spawn('bash', ['-lc', CMD], {
+        cwd: HOME,
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
     r.child = child;
-    log(`run ${r.id} started: ssh ${SSH_HOST} ${REMOTE_CMD} (pid ${child.pid})`);
+    log(`run ${r.id} started: bash -lc ${CMD} (pid ${child.pid})`);
 
     const push = (line) => {
         r.lines.push(line);
@@ -109,7 +121,7 @@ function startRun() {
 
     child.on('close', (code, signal) => {
         if (buf.length) push(buf);
-        if (code === null) push(`ssh terminated by signal ${signal}`);
+        if (code === null) push(`resetplex.sh terminated by signal ${signal}`);
         finish(r, code === null ? -1 : code);
     });
 
@@ -130,17 +142,22 @@ function snapshot() {
 
 // ------------------------------------------------------------------ routing
 
+function cors(headers) {
+    if (CORS_ORIGIN) headers['Access-Control-Allow-Origin'] = CORS_ORIGIN;
+    return headers;
+}
+
 function attach(req, res) {
     // Start a run, or join the one already in flight (a refresh mid-reset
     // should watch the same reset, not launch a second one).
     const r = run && !run.finished ? run : startRun();
 
-    res.writeHead(200, {
+    res.writeHead(200, cors({
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         'Connection': 'keep-alive',
-        'X-Accel-Buffering': 'no',   // if ever proxied through nginx
-    });
+        'X-Accel-Buffering': 'no',   // nginx; apache streams chunked as-is
+    }));
     res.write(': connected\n\n');
     res.write(`event: run\ndata: ${JSON.stringify({ id: r.id, startedAt: r.startedAt })}\n\n`);
 
@@ -204,7 +221,10 @@ function serveStatic(req, res, urlPath) {
 
 function json(res, code, body) {
     const text = JSON.stringify(body);
-    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.writeHead(code, cors({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-cache',
+    }));
     res.end(text);
 }
 
@@ -232,13 +252,27 @@ function log(msg) {
     process.stdout.write(`[${new Date().toISOString()}] ${msg}\n`);
 }
 
+if (!fs.existsSync(SCRIPT)) {
+    // Not fatal: the script may appear later, and the failure is visible in
+    // the log pane anyway. Say so loudly at startup though.
+    log(`WARNING: ${SCRIPT} does not exist — a reset will fail until it does`);
+}
+
 server.listen(PORT, HOST, () => {
-    log(`resetplex-gui listening on http://${HOST}:${PORT}  (ssh target: ${SSH_HOST})`);
+    log(`resetplex-gui listening on http://${HOST}:${PORT}  (runs locally: ${CMD})`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, () => {
-        log(`${sig} received, shutting down (any running reset on ${SSH_HOST} continues)`);
+        log(`${sig} received, shutting down`);
+        if (run && !run.finished && run.child) {
+            // The reset is a stop/start sequence; killing it half-way would
+            // leave Plex down, so it is not signalled here. (systemd still
+            // reaps the cgroup on `systemctl stop`; KillMode=mixed in the
+            // unit gives it TimeoutStopSec to finish first.)
+            log(`run ${run.id} (pid ${run.child.pid}) left running`);
+            run.child.unref();
+        }
         server.close(() => process.exit(0));
         setTimeout(() => process.exit(0), 2000).unref();
     });

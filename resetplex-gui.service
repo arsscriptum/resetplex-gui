@@ -1,25 +1,37 @@
-# systemd *user* unit, so ssh runs as gp and uses gp's existing keys and
-# ~/.ssh/config (no new key, no authorized_keys change).
+# systemd SYSTEM unit — this runs on mini, next to Plex, and executes
+# ~/.local/bin/resetplex.sh locally. It is a system unit (not a user unit)
+# because mini has no graphical login session: a user unit would need
+# `loginctl enable-linger` and would die with the session otherwise.
 #
-#   cp resetplex-gui.service ~/.config/systemd/user/
-#   systemctl --user daemon-reload
-#   systemctl --user enable --now resetplex-gui
-#   loginctl enable-linger gp        # keep it up without an active login
+# User=gp so the script runs as the owner of ~/.local/bin/resetplex.sh and
+# keeps its docker group membership.
+#
+#   sudo cp resetplex-gui.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now resetplex-gui
+#
+# install.sh does all of this, plus the apache reverse proxy.
 #
 [Unit]
-Description=resetplex-gui (one-click Plex reset for mini)
-After=network-online.target
+Description=resetplex-gui (one-click Plex reset backend)
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/dev/resetplex-gui
-ExecStart=/usr/bin/env node %h/dev/resetplex-gui/server.js
+User=gp
+Group=admin
+WorkingDirectory=/home/gp
+ExecStart=/usr/bin/env node /home/gp/dev/resetplex-gui/server.js
 Environment=PORT=8099
-Environment=HOST=0.0.0.0
-Environment=RESETPLEX_SSH_HOST=mini
+Environment=HOST=127.0.0.1
+Environment=RESETPLEX_SCRIPT=/home/gp/.local/bin/resetplex.sh
 Restart=on-failure
 RestartSec=3
+# Only the node process is signalled on stop; a reset already in flight gets
+# TimeoutStopSec to finish before the cgroup is reaped.
+KillMode=mixed
+TimeoutStopSec=150
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

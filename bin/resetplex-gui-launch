@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 #
 # resetplex-gui-launch
-# What the Desktop icon actually runs.
+# What the desktop icon runs. The backend lives on mini now, so this is a
+# thin client: it opens the dashboard, or fires a reset over HTTP.
 #
-#   resetplex-gui-launch open    make sure the server is up, then open the UI
+#   resetplex-gui-launch open    open the dashboard in the browser
 #   resetplex-gui-launch reset   fire a reset headlessly, notify when it ends
 #
-# Settings come from ~/.config/resetplex-gui/env, the same file the systemd
-# user unit reads, so the port lives in exactly one place.
+# The URL comes from ~/.config/resetplex-gui/desktop-env (written by
+# install-desktop.sh), or from $RESETPLEX_URL.
 #
 set -u
 
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/resetplex-gui/env"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/resetplex-gui/desktop-env"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 
-PORT="${PORT:-8099}"
-URL="http://127.0.0.1:${PORT}/"
-UNIT="resetplex-gui.service"
+URL="${RESETPLEX_URL:-http://mini:81/}"
+case "$URL" in
+    */) BASE="$URL" ;;
+    *)  BASE="$URL/" ;;
+esac
+API="${BASE}api/actions/resetplex"
 ICON="resetplex-gui"
 
 notify() {
@@ -31,47 +35,32 @@ notify() {
     fi
 }
 
-# Dependency-free port probe: no curl needed.
-port_open() {
-    (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null
-}
-
-ensure_server() {
-    port_open && return 0
-
-    if command -v systemctl >/dev/null 2>&1; then
-        systemctl --user start "$UNIT" >/dev/null 2>&1
-    fi
-
-    # Give it a few seconds to bind.
-    local i
-    for i in $(seq 1 40); do
-        port_open && return 0
-        sleep 0.25
-    done
-
-    notify critical "Reset Plex" "resetplex-gui is not listening on port ${PORT}."
-    return 1
+backend_up() {
+    command -v curl >/dev/null 2>&1 || return 0   # cannot tell, assume yes
+    curl -fsS -m 5 -o /dev/null "${API}/state"
 }
 
 cmd_open() {
-    ensure_server || exit 1
     if command -v xdg-open >/dev/null 2>&1; then
-        exec xdg-open "$URL"
+        exec xdg-open "$BASE"
     elif command -v gio >/dev/null 2>&1; then
-        exec gio open "$URL"
+        exec gio open "$BASE"
     else
-        notify critical "Reset Plex" "No xdg-open; browse to $URL"
+        notify critical "Reset Plex" "No xdg-open; browse to $BASE"
         exit 1
     fi
 }
 
 cmd_reset() {
-    ensure_server || exit 1
     if ! command -v curl >/dev/null 2>&1; then
         notify normal "Reset Plex" "curl not found, opening the page instead."
         cmd_open
         return
+    fi
+
+    if ! backend_up; then
+        notify critical "Reset Plex" "No answer from ${API}/state — is resetplex-gui running on mini?"
+        exit 1
     fi
 
     notify low "Reset Plex" "Resetting Plex on mini..."
@@ -79,7 +68,7 @@ cmd_reset() {
     # The SSE stream starts the run (or attaches to one already going) and
     # ends with: event: done / data: {"code":N}
     local out code
-    out="$(curl -sS -N --max-time 300 "${URL}api/actions/resetplex" 2>&1)"
+    out="$(curl -sS -N --max-time 300 "$API" 2>&1)"
     code="$(printf '%s\n' "$out" | sed -n 's/.*"code":[[:space:]]*\(-\?[0-9]\+\).*/\1/p' | tail -n 1)"
 
     if [ "${code:-x}" = "0" ]; then
